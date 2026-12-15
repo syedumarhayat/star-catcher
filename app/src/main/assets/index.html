@@ -1,0 +1,244 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Star catcher</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="claude:search" content="A small arcade game played in the browser. Slide a basket left and right to catch falling gold stars and dodge red rocks, with three lives and a best score. Works with touch drag, mouse, or arrow keys. Looks like a night sky. Similar to a catch-the-falling-objects game.">
+<style>
+html, body { margin: 0; }
+/* Layout: one centered column, HUD above a night-sky canvas, overlay card on top of the canvas for start and game over. */
+:root {
+  --bg: #0b0f2b;
+  --panel: #151a44;
+  --fg: #eef0ff;
+  --muted: #9aa3da;
+  --star: #ffd45e;
+  --rock: #ff6b5e;
+  --accent: #6ee7d0;
+  --display: "Bricolage Grotesque", "Trebuchet MS", system-ui, sans-serif;
+  --body: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--body);
+  font-size: 15px;
+  line-height: 1.5;
+  padding-block: 20px 28px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  min-height: 100%;
+}
+.wrap { max-width: 420px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+h1 { font-family: var(--display); font-weight: 800; font-size: 1.9rem; line-height: 1.1; margin: 0; letter-spacing: -0.01em; text-wrap: balance; }
+.hud { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.stat { background: var(--panel); border-radius: 10px; padding: 8px 12px; min-width: 0; }
+.stat span { display: block; font-size: 0.7rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+.stat b { font-family: var(--display); font-size: 1.5rem; font-weight: 800; font-variant-numeric: tabular-nums; }
+.stage { position: relative; border-radius: 14px; overflow: hidden; background: var(--panel); aspect-ratio: 3 / 4; max-width: 100%; }
+canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: ew-resize; }
+.overlay { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; text-align: center; padding: 24px; background: rgba(11, 15, 43, 0.72); }
+.overlay[hidden] { display: none; }
+.overlay h2 { font-family: var(--display); font-weight: 800; font-size: 2rem; margin: 0; text-wrap: balance; }
+.overlay p { margin: 0; color: var(--muted); max-width: 28ch; }
+button { font-family: var(--display); font-weight: 800; font-size: 1.05rem; background: var(--star); color: #1b1630; border: 0; border-radius: 10px; padding: 12px 28px; cursor: pointer; margin-top: 6px; }
+button:hover { background: #ffe08a; }
+button:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 18px; color: var(--muted); font-size: 0.85rem; }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; }
+</style>
+
+<div class="wrap">
+  <h1>Star catcher</h1>
+  <div class="hud" aria-live="off">
+    <div class="stat"><span>Stars</span><b id="score">0</b></div>
+    <div class="stat"><span>Lives</span><b id="lives">3</b></div>
+    <div class="stat"><span>Best</span><b id="best">0</b></div>
+  </div>
+  <div class="stage">
+    <canvas id="c" aria-label="Game area. Move the basket left and right to catch stars."></canvas>
+    <div class="overlay" id="overlay">
+      <h2 id="ovTitle">Catch the stars</h2>
+      <p id="ovText">Slide the basket to catch gold stars. Dodge the red rocks. Three lives.</p>
+      <button id="go" type="button">Play</button>
+    </div>
+  </div>
+  <div class="legend">
+    <span><i style="background:var(--star)"></i>Star: +1</span>
+    <span><i style="background:var(--rock)"></i>Rock: lose a life</span>
+    <span>Drag, move the mouse, or use ← →</span>
+  </div>
+</div>
+
+<script>
+(function () {
+  var W = 360, H = 480;
+  var cv = document.getElementById('c');
+  var ctx = cv.getContext('2d');
+  var dpr = Math.min(window.devicePixelRatio || 1, 2);
+  cv.width = W * dpr; cv.height = H * dpr;
+  ctx.scale(dpr, dpr);
+
+  var elScore = document.getElementById('score');
+  var elLives = document.getElementById('lives');
+  var elBest = document.getElementById('best');
+  var overlay = document.getElementById('overlay');
+  var ovTitle = document.getElementById('ovTitle');
+  var ovText = document.getElementById('ovText');
+  var goBtn = document.getElementById('go');
+
+  var STAR = '#ffd45e', ROCK = '#ff6b5e', BASKET = '#6ee7d0';
+
+  var best = 0;
+  try { best = parseInt(localStorage.getItem('star-catcher-best'), 10) || 0; } catch (e) {}
+  elBest.textContent = best;
+
+  var bgStars = [];
+  for (var i = 0; i < 40; i++) bgStars.push({ x: Math.random() * W, y: Math.random() * H, r: Math.random() * 1.2 + 0.3, a: Math.random() * 0.5 + 0.2 });
+
+  var state = 'idle';
+  var player = { x: W / 2, w: 68, h: 16, y: H - 44 };
+  var items = [], score = 0, lives = 3, spawnT = 0, flash = 0;
+  var keys = { left: false, right: false };
+
+  function setHud() { elScore.textContent = score; elLives.textContent = lives; }
+
+  function spawn() {
+    var rockChance = Math.min(0.18 + score * 0.006, 0.42);
+    var isRock = Math.random() < rockChance;
+    var shape = [];
+    for (var i = 0; i < 7; i++) shape.push(0.7 + Math.random() * 0.4);
+    items.push({
+      x: 18 + Math.random() * (W - 36), y: -16,
+      vy: Math.min(110 + score * 3.5, 300) + Math.random() * 40,
+      rock: isRock, r: isRock ? 13 : 12, rot: Math.random() * 6, vr: (Math.random() - 0.5) * 3, shape: shape
+    });
+  }
+
+  function start() {
+    items = []; score = 0; lives = 3; spawnT = 0.3; flash = 0;
+    player.x = W / 2; state = 'play';
+    overlay.hidden = true; setHud();
+    cv.focus && cv.focus();
+  }
+
+  function end() {
+    state = 'over';
+    var newBest = score > best;
+    if (newBest) {
+      best = score; elBest.textContent = best;
+      try { localStorage.setItem('star-catcher-best', String(best)); } catch (e) {}
+    }
+    ovTitle.textContent = 'Game over';
+    ovText.textContent = 'You caught ' + score + (score === 1 ? ' star.' : ' stars.') + (newBest && score > 0 ? ' New best!' : ' Best: ' + best + '.');
+    goBtn.textContent = 'Play again';
+    overlay.hidden = false;
+    goBtn.focus();
+  }
+
+  function update(dt) {
+    if (state === 'play') {
+      var dir = (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
+      player.x += dir * 340 * dt;
+      player.x = Math.max(player.w / 2, Math.min(W - player.w / 2, player.x));
+    }
+    spawnT -= dt;
+    if (spawnT <= 0) {
+      spawn();
+      spawnT = state === 'play' ? Math.max(0.32, 0.85 - score * 0.012) : 0.7;
+    }
+    for (var i = items.length - 1; i >= 0; i--) {
+      var it = items[i];
+      it.y += it.vy * dt; it.rot += it.vr * dt;
+      if (state === 'play' && it.y + it.r >= player.y && it.y - it.r <= player.y + player.h &&
+          Math.abs(it.x - player.x) < player.w / 2 + it.r * 0.5) {
+        items.splice(i, 1);
+        if (it.rock) { lives--; flash = 0.25; setHud(); if (lives <= 0) { end(); } }
+        else { score++; setHud(); }
+        continue;
+      }
+      if (it.y > H + 24) items.splice(i, 1);
+    }
+    if (flash > 0) flash -= dt;
+  }
+
+  function drawStar(x, y, r, rot) {
+    ctx.beginPath();
+    for (var i = 0; i < 10; i++) {
+      var a = rot + i * Math.PI / 5 - Math.PI / 2;
+      var rr = i % 2 === 0 ? r : r * 0.45;
+      ctx.lineTo(x + Math.cos(a) * rr, y + Math.sin(a) * rr);
+    }
+    ctx.closePath(); ctx.fillStyle = STAR; ctx.fill();
+  }
+
+  function drawRock(it) {
+    ctx.beginPath();
+    for (var i = 0; i < it.shape.length; i++) {
+      var a = it.rot + i * (Math.PI * 2 / it.shape.length);
+      ctx.lineTo(it.x + Math.cos(a) * it.r * it.shape[i], it.y + Math.sin(a) * it.r * it.shape[i]);
+    }
+    ctx.closePath(); ctx.fillStyle = ROCK; ctx.fill();
+  }
+
+  function draw() {
+    var g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, '#10164a'); g.addColorStop(1, '#241a52');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+    for (var i = 0; i < bgStars.length; i++) {
+      var b = bgStars[i];
+      ctx.globalAlpha = b.a; ctx.fillStyle = '#ffffff';
+      ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+    for (var j = 0; j < items.length; j++) {
+      var it = items[j];
+      if (it.rock) drawRock(it); else drawStar(it.x, it.y, it.r, it.rot);
+    }
+    // basket
+    var px = player.x, py = player.y, hw = player.w / 2;
+    ctx.beginPath();
+    ctx.moveTo(px - hw, py);
+    ctx.lineTo(px + hw, py);
+    ctx.quadraticCurveTo(px + hw - 8, py + player.h + 4, px + hw - 18, py + player.h);
+    ctx.lineTo(px - hw + 18, py + player.h);
+    ctx.quadraticCurveTo(px - hw + 8, py + player.h + 4, px - hw, py);
+    ctx.closePath();
+    ctx.fillStyle = BASKET; ctx.fill();
+    if (flash > 0) {
+      ctx.fillStyle = 'rgba(255,107,94,' + (flash * 1.6) + ')';
+      ctx.fillRect(0, 0, W, H);
+    }
+  }
+
+  var last = performance.now();
+  function frame(now) {
+    var dt = Math.min((now - last) / 1000, 0.05);
+    last = now;
+    if (state !== 'over') update(dt);
+    draw();
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+
+  function setFromPointer(e) {
+    var r = cv.getBoundingClientRect();
+    var x = (e.clientX - r.left) / r.width * W;
+    player.x = Math.max(player.w / 2, Math.min(W - player.w / 2, x));
+  }
+  cv.addEventListener('pointermove', function (e) { if (state === 'play') setFromPointer(e); });
+  cv.addEventListener('pointerdown', function (e) { if (state === 'play') setFromPointer(e); });
+
+  window.addEventListener('keydown', function (e) {
+    if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') { keys.left = true; if (state === 'play') e.preventDefault(); }
+    if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') { keys.right = true; if (state === 'play') e.preventDefault(); }
+  });
+  window.addEventListener('keyup', function (e) {
+    if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') keys.left = false;
+    if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') keys.right = false;
+  });
+  goBtn.addEventListener('click', start);
+})();
+</script>
